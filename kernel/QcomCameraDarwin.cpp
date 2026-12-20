@@ -34,7 +34,7 @@ namespace {
 
 constexpr size_t   kSharedDmaBytes = (S5KJN1_RAW_BYTES + 16383u) & ~16383u; /* 16 KiB aligned */
 constexpr uint64_t kDmaMask40      = 0x000000FFFFFFFF00ull; /* 40-bit PA, 256 B aligned */
-constexpr uint32_t kDefaultTcsIdx  = 1u;
+constexpr uint32_t kDefaultTcsIdx  = 2u; /* Shared active TCS 2 (under AppsSmmuLock; TCS 1 is AdspProbe) */
 
 struct MmioRegion {
     IOMemoryMap *map = nullptr;

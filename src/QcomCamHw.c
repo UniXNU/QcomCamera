@@ -95,11 +95,17 @@ int qcom_cam_rpmh_send_tcs(const QcomCamOps *ops, uint32_t tcs_idx, uint32_t add
     if (!ops) return 0;
     if (ops->rpmh_send) return ops->rpmh_send(ops->ctx, addr, data);
 
+    int locked = 0;
+    if (ops->smmu_lock) {
+        if (!ops->smmu_lock(ops->ctx)) return 0;
+        locked = 1;
+    }
+
+    int acked = 0;
     const uint32_t drv_major = (rd32(ops, QCOM_CAM_REG_APPS_RSC, 0U) >> 16) & 0xFFU;
     const uint32_t tcs_bit   = (1U << (tcs_idx & 31U));
     const uint32_t top       = 0x0D00U;
     const uint32_t base      = top + 672U * tcs_idx;
-    const uint32_t irqen     = 0x00U;
     const uint32_t irqst     = 0x04U;
     const uint32_t irqclr    = 0x08U;
     const uint32_t wait      = (drv_major >= 3U) ? 0x20U : 0x10U;
@@ -109,18 +115,17 @@ int qcom_cam_rpmh_send_tcs(const QcomCamOps *ops, uint32_t tcs_idx, uint32_t add
     const uint32_t msgid     = (drv_major >= 3U) ? 0x34U : 0x30U;
     const uint32_t caddr     = (drv_major >= 3U) ? 0x38U : 0x34U;
     const uint32_t cdata     = (drv_major >= 3U) ? 0x3CU : 0x38U;
+    const uint32_t cstat     = cdata + 4U;
 
     for (uint32_t i = 0; i < 200U; i++) {
         if ((rd32(ops, QCOM_CAM_REG_APPS_RSC, base + stat) & 1U) != 0U) break;
         uwait(ops, 50U);
     }
-    if ((rd32(ops, QCOM_CAM_REG_APPS_RSC, base + stat) & 1U) == 0U) return 0;
+    if ((rd32(ops, QCOM_CAM_REG_APPS_RSC, base + stat) & 1U) == 0U) goto out;
 
-    const uint32_t sv_irq = rd32(ops, QCOM_CAM_REG_APPS_RSC, top + irqen);
-    if ((sv_irq & tcs_bit) == 0U) {
-        wr32(ops, QCOM_CAM_REG_APPS_RSC, top + irqen, sv_irq | tcs_bit);
-    }
-
+    /* Do NOT enable RSC_DRV_IRQ_ENABLE bit for shared TCS 2 (SPI 5 only services TCS 1;
+     * enabling bit 2 would cause an unhandled level-IRQ storm). Poll irq_status OR
+     * CONTROLLER_IDLE + CMD_STATUS_COMPL (BIT(16) at cmd_data + 4) per Linux rpmh-rsc.c. */
     wr32(ops, QCOM_CAM_REG_APPS_RSC, base + ctrl, 0U);
     wr32(ops, QCOM_CAM_REG_APPS_RSC, top + irqclr, tcs_bit);
     wr32(ops, QCOM_CAM_REG_APPS_RSC, base + cmden, 0U);
@@ -137,14 +142,21 @@ int qcom_cam_rpmh_send_tcs(const QcomCamOps *ops, uint32_t tcs_idx, uint32_t add
     c |=  (1U << 16); wr32(ops, QCOM_CAM_REG_APPS_RSC, base + ctrl, c); (void)rd32(ops, QCOM_CAM_REG_APPS_RSC, base + ctrl);
     c |=  (1U << 24); wr32(ops, QCOM_CAM_REG_APPS_RSC, base + ctrl, c); (void)rd32(ops, QCOM_CAM_REG_APPS_RSC, base + ctrl);
 
-    int acked = 0;
     for (uint32_t i = 0; i < 1000U; i++) {
         if ((rd32(ops, QCOM_CAM_REG_APPS_RSC, top + irqst) & tcs_bit) != 0U) { acked = 1; break; }
+        if ((rd32(ops, QCOM_CAM_REG_APPS_RSC, base + stat) & 1U) != 0U &&
+            (rd32(ops, QCOM_CAM_REG_APPS_RSC, base + cstat) & (1U << 16)) != 0U) {
+            acked = 1;
+            break;
+        }
         uwait(ops, 20U);
     }
     wr32(ops, QCOM_CAM_REG_APPS_RSC, top + irqclr, tcs_bit);
     wr32(ops, QCOM_CAM_REG_APPS_RSC, base + ctrl, 0U);
     wr32(ops, QCOM_CAM_REG_APPS_RSC, base + cmden, 0U);
+
+out:
+    if (locked && ops->smmu_unlock) ops->smmu_unlock(ops->ctx);
     return acked;
 }
 

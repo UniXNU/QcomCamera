@@ -10,6 +10,9 @@ typedef struct {
     uint32_t tlmm_io[256];
     uint32_t last_rcg_cfg[0x20000 / 4];
     uint32_t rcg_writes;
+    uint32_t rsc_irqen_writes;
+    uint32_t rsc_lock_cnt;
+    uint32_t rsc_unlock_cnt;
     uint32_t rpmh_tx_cnt;
     uint32_t csi3_cfg;
     uint32_t csi4_cfg;
@@ -27,8 +30,8 @@ static uint32_t fake_rd(void *ctx, uint32_t region, uint32_t off)
     FakeHw *h = (FakeHw *)ctx;
     if (region == QCOM_CAM_REG_APPS_RSC) {
         if (off == 0U) return 0x00030000U; /* DRV major 3 */
-        if (off == 0x0D00U + 672U + 0x28U) return 1U; /* TCS1 idle */
-        if (off == 0x0D00U + 0x04U) return (1U << 1); /* TCS1 IRQ done */
+        if (off == 0x0D00U + 672U * 2U + 0x28U) return 1U; /* TCS2 idle */
+        if (off == 0x0D00U + 672U * 2U + 0x40U) return (1U << 16); /* TCS2 CMD_STATUS_COMPL (no irq_enable!) */
         return 0U;
     }
     if (region == QCOM_CAM_REG_TLMM) {
@@ -56,8 +59,9 @@ static uint32_t fake_rd(void *ctx, uint32_t region, uint32_t off)
 static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 {
     FakeHw *h = (FakeHw *)ctx;
-    if (region == QCOM_CAM_REG_APPS_RSC && off == 0x0D00U + 672U + 0x3CU) {
-        h->rpmh_tx_cnt++;
+    if (region == QCOM_CAM_REG_APPS_RSC) {
+        if (off == 0x0D00U) h->rsc_irqen_writes++;
+        if (off == 0x0D00U + 672U * 2U + 0x3CU) h->rpmh_tx_cnt++;
     } else if (region == QCOM_CAM_REG_TLMM) {
         uint32_t g = off / 0x1000U;
         uint32_t sub = off & 0xFFFU;
@@ -83,6 +87,8 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
 
 static void fake_udelay(void *ctx, uint32_t us) { (void)ctx; (void)us; }
 static void fake_msleep(void *ctx, uint32_t ms) { (void)ctx; (void)ms; }
+static int  fake_lock(void *ctx) { ((FakeHw *)ctx)->rsc_lock_cnt++; return 1; }
+static void fake_unlock(void *ctx) { ((FakeHw *)ctx)->rsc_unlock_cnt++; }
 
 static void put_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v & 0xFFU); p[1] = (uint8_t)(v >> 8); }
 static void put_le32(uint8_t *p, uint32_t v) { put_le16(p, (uint16_t)v); put_le16(p + 2, (uint16_t)(v >> 16)); }
@@ -139,13 +145,15 @@ int main(void)
     /* 2. Full hardware bring-up */
     FakeHw hw;
     memset(&hw, 0, sizeof(hw));
-    const QcomCamOps ops = { &hw, fake_rd, fake_wr, fake_udelay, fake_msleep, NULL, NULL, NULL, NULL };
+    const QcomCamOps ops = { &hw, fake_rd, fake_wr, fake_udelay, fake_msleep, NULL, NULL, fake_lock, fake_unlock };
     QcomCamBringupState st;
-    assert(qcom_cam_hw_power_up(&ops, db, sizeof(db), 1U, &st) == 0);
+    assert(qcom_cam_hw_power_up(&ops, db, sizeof(db), 2U, &st) == 0);
     assert((st.rpmh_mask & 0x07U) == 0x07U);      /* xo + mxc + mmcx */
     assert((st.rpmh_mask & 0x00073FFFU) == 0x00073FFFU); /* bits 0..2 ARC, 3..13 rails, 16..18 BCMs */
     assert(st.cci_clk_37m5 == 1U);
     assert(hw.rpmh_tx_cnt == 3U + 11U * 3U + 3U); /* exact RPMh transaction count */
+    assert(hw.rsc_irqen_writes == 0U);            /* shared TCS 2 MUST NOT touch RSC_DRV_IRQ_ENABLE */
+    assert(hw.rsc_lock_cnt == hw.rpmh_tx_cnt && hw.rsc_unlock_cnt == hw.rpmh_tx_cnt);
 
     /* 3. Verify mainline-exact CSI3PHYTIMER (PLL0_EVEN/1.5 => src=2, hid=2) and CSI4PHYTIMER (PLL0_ODD/1 => src=3, hid=1) */
     assert(hw.csi3_cfg == ((2U << 8) | 2U));

@@ -97,8 +97,8 @@ static void initHardwareMocks()
 
     findOrAllocRegion(SM8550_CAM_PA_APPS_RSC, SM8550_CAM_SZ_APPS_RSC);
     *regWord(SM8550_CAM_PA_APPS_RSC, 0x0000u) = 0x00030000u;
-    *regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u + 672u + 0x28u) = 1u;
-    *regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u + 0x04u) = 2u;
+    *regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u + 672u * 2u + 0x28u) = 1u; /* TCS 2 idle */
+    *regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u + 672u * 2u + 0x40u) = (1u << 16); /* CMD_STATUS_COMPL */
 
     findOrAllocRegion(SM8550_CAM_PA_GCC, SM8550_CAM_SZ_GCC);
     *regWord(SM8550_CAM_PA_GCC, SM8550_GCC_CAM_AHB_CBCR) = 1u;
@@ -254,8 +254,11 @@ int main()
     assert(info.cci0_ver == 0x01020000u && info.cci1_ver == 0x01020000u);
 
     /* Start rear camera (idx=0) */
+    const int preStartLocks = gSmmuLockCnt;
+    assert(preStartLocks == gSmmuUnlockCnt && preStartLocks > 0);
+    assert(*regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u) == 0u); /* RSC_DRV_IRQ_ENABLE untouched */
     assert(qcom_camera_start(0u) == 0);
-    assert(gSmmuLockCnt == 1 && gSmmuUnlockCnt == 1);
+    assert(gSmmuLockCnt == preStartLocks + 1 && gSmmuUnlockCnt == preStartLocks + 1);
     qcom_camera_get_info(&info);
     assert(info.rear_streaming == 1u && info.sensors_awake == 1u);
 
