@@ -64,13 +64,24 @@ struct CameraBridge {
 
 CameraBridge gCam;
 
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+inline size_t dcacheLineSize()
+{
+    uint64_t ctr = 0u;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const size_t line = 4u << ((ctr >> 16) & 15u);
+    return line ? line : 64u;
+}
+#endif
+
 inline void dcacheCleanInv(const void *addr, size_t len)
 {
     if (!addr || len == 0u) return;
 #if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
-    uintptr_t p = reinterpret_cast<uintptr_t>(addr) & ~63ull;
+    const size_t line = dcacheLineSize();
+    uintptr_t p = reinterpret_cast<uintptr_t>(addr) & ~(line - 1u);
     const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
-    for (; p < end; p += 64u) {
+    for (; p < end; p += line) {
         __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
     }
     __asm__ volatile("dsb sy" ::: "memory");
@@ -78,6 +89,32 @@ inline void dcacheCleanInv(const void *addr, size_t len)
     (void)addr;
     (void)len;
 #endif
+}
+
+inline void dcacheInval(const void *addr, size_t len)
+{
+    if (!addr || len == 0u) return;
+#if defined(__aarch64__) && !defined(QCOM_CAM_HOST_STUB)
+    const size_t line = dcacheLineSize();
+    uintptr_t p = reinterpret_cast<uintptr_t>(addr) & ~(line - 1u);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
+    for (; p < end; p += line) {
+        __asm__ volatile("dc ivac, %0" :: "r"(p) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    (void)addr;
+    (void)len;
+#endif
+}
+
+inline size_t frameInvalBytes(const QcomCamStreamState &s)
+{
+    const QcomCamSensorDesc *d = qcom_cam_sensor_desc(s.sensor_id);
+    if (d && d->raw_bytes > 0u && d->raw_bytes < s.dma_bytes) {
+        return d->raw_bytes;
+    }
+    return s.dma_bytes;
 }
 
 uint32_t mmioRd32(void *ctx, uint32_t region, uint32_t off)
@@ -429,7 +466,7 @@ extern "C" int qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t d
         IOLockUnlock(gCam.lock);
         return -2;
     }
-    dcacheCleanInv(s.dma_va[s.ready_buf & 1u], s.dma_bytes);
+    dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
     const int rc = qcom_cam_pipeline_copy_nv12(&gCam.pipe, idx, nv12_dst, dst_w, dst_h);
     IOLockUnlock(gCam.lock);
     return rc;
@@ -444,7 +481,7 @@ extern "C" int qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t d
         IOLockUnlock(gCam.lock);
         return -2;
     }
-    dcacheCleanInv(s.dma_va[s.ready_buf & 1u], s.dma_bytes);
+    dcacheInval(s.dma_va[s.ready_buf & 1u], frameInvalBytes(s));
     const int rc = qcom_cam_pipeline_copy_yuy2(&gCam.pipe, idx, yuy2_dst, dst_w, dst_h);
     IOLockUnlock(gCam.lock);
     return rc;
