@@ -146,6 +146,21 @@ static void initHardwareMocks()
         *regWord(pa, CSID780_TOP_IRQ_STATUS) = CSID780_TOP_IRQ_RESET_DONE;
     }
     findOrAllocRegion(SM8550_CAM_PA_APPS_SMMU, SM8550_CAM_SZ_APPS_SMMU);
+    /* Realistic live SM8550 APPS_SMMU state (translation enabled, shared bypass bank 69 ready) */
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x000u) = 0x002F0406u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x020u) = 0x4C017E69u; /* num_smr=105 */
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x024u) = 0x60000046u; /* 4K pages, num_page=128, num_cb=70 */
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x028u) = 0x00005111u; /* IAS=OAS=UBS=36-bit, VA64=1 */
+    for (uint32_t i = 0u; i < 105u; i++) {
+        *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00u + 4u * i) = 0x00020000u;
+    }
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 103u) = 0x80001401u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00u + 4u * 103u) = 69u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 104u) = 0x80000060u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x0C00u + 4u * 104u) = 69u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1000u + 4u * 69u)  = 0x00010000u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x1800u + 4u * 69u)  = 1u;
+    *regWord(SM8550_CAM_PA_APPS_SMMU, 0x80000u + 69u * 0x1000u) = 0u;
 }
 
 class FakeMap : public IOMemoryMap {
@@ -231,13 +246,13 @@ thread_t current_thread(void) { return reinterpret_cast<thread_t>(1); }
 
 extern "C" bool sm8550_apps_smmu_lock(void) { gSmmuLockCnt++; return true; }
 extern "C" void sm8550_apps_smmu_unlock(void) { gSmmuUnlockCnt++; }
-extern "C" int armcpu_spi_attach(uint32_t spi, bool level, void (*handler)(void *), void *ctx,
+extern "C" int armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *ctx,
                                  uint32_t *out_intid, uint64_t *out_flags)
 {
-    assert(!level && spi < 1024u && handler != nullptr);
-    gIrqHandlers[spi] = handler;
-    gIrqCtx[spi] = ctx;
-    if (out_intid) *out_intid = spi + 32u;
+    assert(edge && intid >= 32u && intid < 1024u && handler != nullptr);
+    gIrqHandlers[intid] = handler;
+    gIrqCtx[intid] = ctx;
+    if (out_intid) *out_intid = intid;
     if (out_flags) *out_flags = 0u;
     gIrqAttachedCnt++;
     return 0;
@@ -250,8 +265,11 @@ int main()
     assert(qcom_camera_probe() == 0);
     assert(native_camera_stats[0] == 2);
     assert(gIrqAttachedCnt == 2);
-    assert(gIrqHandlers[SM8550_CAM_SPI_CSID_LITE0] != nullptr);
-    assert(gIrqHandlers[SM8550_CAM_SPI_CSID_LITE1] != nullptr);
+    const uint32_t intid0 = 32u + SM8550_CAM_SPI_CSID_LITE0;
+    const uint32_t intid1 = 32u + SM8550_CAM_SPI_CSID_LITE1;
+    assert(intid0 == 637u && intid1 == 408u);
+    assert(gIrqHandlers[intid0] != nullptr);
+    assert(gIrqHandlers[intid1] != nullptr);
 
     QcomCameraInfo info{};
     qcom_camera_get_info(&info);
@@ -263,9 +281,12 @@ int main()
     assert(preStartLocks == gSmmuUnlockCnt && preStartLocks > 0);
     assert(*regWord(SM8550_CAM_PA_APPS_RSC, 0x0D00u) == 0u); /* RSC_DRV_IRQ_ENABLE untouched */
     assert(qcom_camera_start(0u) == 0);
-    assert(gSmmuLockCnt == preStartLocks + 1 && gSmmuUnlockCnt == preStartLocks + 1);
+    assert(gSmmuLockCnt == preStartLocks + 2 && gSmmuUnlockCnt == preStartLocks + 2);
+    assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 102u) == 0x80000800u);
+    assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 101u) == 0x80000820u);
+    assert(*regWord(SM8550_CAM_PA_APPS_SMMU, 0x0800u + 4u * 9u) == 0u);
     qcom_camera_get_info(&info);
-    assert(info.rear_streaming == 1u && info.sensors_awake == 1u);
+    assert(info.rear_streaming == 1u && info.sensors_awake == 1u && info.smmu_cb == 69u);
 
     /* Copy before frame arrives fails with -2 */
     uint8_t nv12[64u * 48u * 3u / 2u]{};
@@ -273,7 +294,7 @@ int main()
 
     /* Fire hardware CSID_LITE0 frame-done IRQ */
     *regWord(SM8550_CAM_PA_CSID_LITE0, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
-    gIrqHandlers[SM8550_CAM_SPI_CSID_LITE0](gIrqCtx[SM8550_CAM_SPI_CSID_LITE0]);
+    gIrqHandlers[intid0](gIrqCtx[intid0]);
     assert(gWakeups == 1);
     qcom_camera_get_info(&info);
     assert(info.rear_frames == 1u && info.rear_isr_count == 1u);
@@ -299,7 +320,7 @@ int main()
 
     assert(qcom_camera_start(1u) == 0);
     *regWord(SM8550_CAM_PA_CSID_LITE1, CSID780_BUF_DONE_IRQ_STATUS) = CSID780_LITE_BUF_DONE_RDI(0u);
-    gIrqHandlers[SM8550_CAM_SPI_CSID_LITE1](gIrqCtx[SM8550_CAM_SPI_CSID_LITE1]);
+    gIrqHandlers[intid1](gIrqCtx[intid1]);
     assert(gWakeups == 2);
     qcom_camera_get_info(&info);
     assert(info.front_frames == 1u && info.front_isr_count == 1u);

@@ -42,10 +42,14 @@ int  qcom_cam_vfe_wm_start(const QcomCamOps *ops, uint32_t vfe_region, uint8_t w
 int  qcom_cam_vfe_wm_update(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm, uint64_t pa);
 void qcom_cam_vfe_wm_stop(const QcomCamOps *ops, uint32_t vfe_region, uint8_t wm);
 
-/* Ensure APPS SMMU (0x15000000) maps CAMSS SID 0x800 mask 0x20 as identity bypass.
- * Returns >= 0 (context bank index or sentinel >= 0xFFFFFFFD) on success, < 0 on conflict/error. */
+/* Ensure APPS SMMU (0x15000000) maps CAMSS SIDs 0x800 and 0x820 as unmasked
+ * identity pass-through entries sharing the top reserved bypass context bank.
+ * Returns 0 on success (with *out_cb set to context bank index or sentinel >= 0xFFFFFFFD),
+ * < 0 on invalid geometry, address-width violation, readback mismatch, or conflict. */
 #define QCOM_CAM_SMMU_GLOBAL_BYPASS   0xFFFFFFFEU
 #define QCOM_CAM_SMMU_ALREADY_MAPPED  0xFFFFFFFDU
+int  qcom_cam_smmu_ensure_bypass_range(const QcomCamOps *ops, uint64_t dma_pa,
+                                       uint64_t dma_bytes, uint32_t *out_cb);
 int  qcom_cam_smmu_ensure_bypass(const QcomCamOps *ops, uint32_t *out_cb);
 
 #ifdef __cplusplus

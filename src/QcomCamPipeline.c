@@ -85,7 +85,8 @@ int qcom_cam_pipeline_start(QcomCamPipeline *p, uint32_t idx)
 
     if (p->smmu_cb == 0xFFFFFFFFU) {
         uint32_t cb = 0xFFFFFFFFU;
-        if (qcom_cam_smmu_ensure_bypass(&p->ops, &cb) != 0) {
+        if (qcom_cam_smmu_ensure_bypass_range(&p->ops, s->dma_pa[0], s->dma_bytes, &cb) != 0 ||
+            qcom_cam_smmu_ensure_bypass_range(&p->ops, s->dma_pa[1], s->dma_bytes, NULL) != 0) {
             __atomic_store_n(&s->streaming, 0, __ATOMIC_RELEASE);
             return -4;
         }

@@ -14,6 +14,9 @@ typedef struct {
     uint32_t rsc_lock_cnt;
     uint32_t rsc_unlock_cnt;
     uint32_t rpmh_tx_cnt;
+    uint32_t last_caddr;
+    uint32_t bcm_data[3];
+    uint32_t bcm_cnt;
     uint32_t csi3_cfg;
     uint32_t csi4_cfg;
     uint32_t mclk2_cfg;
@@ -61,7 +64,13 @@ static void fake_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
     FakeHw *h = (FakeHw *)ctx;
     if (region == QCOM_CAM_REG_APPS_RSC) {
         if (off == 0x0D00U) h->rsc_irqen_writes++;
-        if (off == 0x0D00U + 672U * 2U + 0x3CU) h->rpmh_tx_cnt++;
+        if (off == 0x0D00U + 672U * 2U + 0x38U) h->last_caddr = val;
+        if (off == 0x0D00U + 672U * 2U + 0x3CU) {
+            h->rpmh_tx_cnt++;
+            if (h->last_caddr == 0x30000U + 14U * 0x100U && h->bcm_cnt < 3U) h->bcm_data[h->bcm_cnt++] = val;
+            else if (h->last_caddr == 0x30000U + 15U * 0x100U && h->bcm_cnt < 3U) h->bcm_data[h->bcm_cnt++] = val;
+            else if (h->last_caddr == 0x30000U + 16U * 0x100U && h->bcm_cnt < 3U) h->bcm_data[h->bcm_cnt++] = val;
+        }
     } else if (region == QCOM_CAM_REG_TLMM) {
         uint32_t g = off / 0x1000U;
         uint32_t sub = off & 0xFFFU;
@@ -154,6 +163,11 @@ int main(void)
     assert(hw.rpmh_tx_cnt == 3U + 11U * 3U + 3U); /* exact RPMh transaction count */
     assert(hw.rsc_irqen_writes == 0U);            /* shared TCS 2 MUST NOT touch RSC_DRV_IRQ_ENABLE */
     assert(hw.rsc_lock_cnt == hw.rpmh_tx_cnt && hw.rsc_unlock_cnt == hw.rpmh_tx_cnt);
+    /* Verify icc-sm8550.c / bcm-voter.c encodings: CN0 (one-hot keepalive), MM0 (BW), MM1 (one-hot) */
+    assert(hw.bcm_cnt == 3U);
+    assert(hw.bcm_data[0] == 0x60004001U);
+    assert(hw.bcm_data[1] == 0x60800200U);
+    assert(hw.bcm_data[2] == 0x60000001U);
 
     /* 3. Verify mainline-exact CSI3PHYTIMER (PLL0_EVEN/1.5 => src=2, hid=2) and CSI4PHYTIMER (PLL0_ODD/1 => src=3, hid=1) */
     assert(hw.csi3_cfg == ((2U << 8) | 2U));

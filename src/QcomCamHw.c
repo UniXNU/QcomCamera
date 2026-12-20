@@ -178,7 +178,12 @@ int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t d
         { "ldom1", 1200U }, /* OV32D40 DVDD */
         { "ldom3", 2800U }, /* OV32D40 AVDD */
     };
-    static const char *const kBcms[3] = { "CN0", "MM0", "MM1" };
+    static const struct { const char *name; uint32_t vote_x; uint32_t vote_y; } kBcms[3] = {
+        /* icc-sm8550.c / bcm-voter.c: CN0 (enable_mask=1, keepalive), MM0 (BW), MM1 (enable_mask=1). */
+        { "CN0", 0x0001U, 0x0001U },
+        { "MM0", 0x0200U, 0x0200U },
+        { "MM1", 0x0000U, 0x0001U },
+    };
 
     QcomCamRpmhRes res;
 
@@ -207,9 +212,10 @@ int qcom_cam_vote_rails(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t d
     }
 
     for (uint32_t i = 0; i < 3U; i++) {
-        if (qcom_cam_cmd_db_find(cmd_db, db_sz, kBcms[i], &res)) {
-            const uint32_t vote = 0x200U;
-            const uint32_t data = (1U << 30) | (1U << 29) | (vote << 14) | vote;
+        if (qcom_cam_cmd_db_find(cmd_db, db_sz, kBcms[i].name, &res)) {
+            const uint32_t data = (1U << 30) | (1U << 29) |
+                                  ((kBcms[i].vote_x & 0x3FFFU) << 14) |
+                                  (kBcms[i].vote_y & 0x3FFFU);
             if (qcom_cam_rpmh_send_tcs(ops, tcs_idx, res.addr, data)) {
                 st->rpmh_mask |= (1U << (16U + i));
             }

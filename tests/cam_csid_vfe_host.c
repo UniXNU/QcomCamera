@@ -9,8 +9,11 @@ typedef struct {
     uint32_t csid_top_st, csid_rx_st, csid_bd_st, csid_rdi_st;
     uint32_t csid_rx_cfg0, csid_rdi_cfg0, csid_rdi_ctrl, csid_rup_aup;
     uint32_t vfe_addr, vfe_incr, vfe_cfg;
-    uint32_t smmu_scr0, smmu_smr0, smmu_s2cr0, smmu_cb_sctlr;
-    uint32_t smmu_smr_written, smmu_s2cr_written, smmu_tlbsync;
+    uint32_t smmu_scr0, smmu_idr0, smmu_idr1, smmu_idr2;
+    uint32_t smmu_smr[128], smmu_s2cr[128];
+    uint32_t smmu_cbar[128], smmu_cba2r[128], smmu_cb_sctlr[128];
+    uint32_t smmu_smr_writes, smmu_s2cr_writes, smmu_cb_writes, smmu_tlbsync;
+    uint32_t smmu_fail_smr_rb;
     int      lock_calls, unlock_calls;
 } FakeCv;
 
@@ -27,12 +30,21 @@ static uint32_t cv_rd(void *ctx, uint32_t region, uint32_t off)
     }
     if (region == QCOM_CAM_REG_APPS_SMMU) {
         if (off == 0x000U) return f->smmu_scr0;
-        if (off == 0x020U) return 4U; /* 4 SMRs */
-        if (off == 0x024U) return 16U; /* 16 CBs, 4K page, numPage=2 -> cbBase=0x2000 */
-        if (off == 0x0800U) return f->smmu_smr0;
-        if (off == 0x0C00U) return f->smmu_s2cr0;
-        if (off >= 0x0C00U && off < 0x0C10U) return 0x00020000U;
-        if (off >= 0x2000U) return f->smmu_cb_sctlr;
+        if (off == 0x020U) return f->smmu_idr0;
+        if (off == 0x024U) return f->smmu_idr1;
+        if (off == 0x028U) return f->smmu_idr2;
+        if (off >= 0x0800U && off < 0x0A00U) {
+            uint32_t idx = (off - 0x0800U) / 4U;
+            return f->smmu_fail_smr_rb ? 0U : f->smmu_smr[idx];
+        }
+        if (off >= 0x0C00U && off < 0x0E00U) return f->smmu_s2cr[(off - 0x0C00U) / 4U];
+        if (off >= 0x1000U && off < 0x1200U) return f->smmu_cbar[(off - 0x1000U) / 4U];
+        if (off >= 0x1800U && off < 0x1A00U) return f->smmu_cba2r[(off - 0x1800U) / 4U];
+        const uint32_t num_page = 1U << (((f->smmu_idr1 >> 28) & 7U) + 1U);
+        const uint32_t cb_base  = num_page * 0x1000U;
+        if (off >= cb_base && off < cb_base + 128U * 0x1000U && ((off - cb_base) & 0xFFFU) == 0U) {
+            return f->smmu_cb_sctlr[(off - cb_base) / 0x1000U];
+        }
     }
     return 0U;
 }
@@ -55,10 +67,50 @@ static void cv_wr(void *ctx, uint32_t region, uint32_t off, uint32_t val)
         if (off == VFE780_BUS_WM_FRAME_INCR(0U)) f->vfe_incr = val;
         if (off == VFE780_BUS_WM_CFG(0U)) f->vfe_cfg = val;
     } else if (region == QCOM_CAM_REG_APPS_SMMU) {
-        if (off >= 0x0800U && off < 0x0810U) f->smmu_smr_written = val;
-        if (off >= 0x0C00U && off < 0x0C10U) f->smmu_s2cr_written = val;
-        if (off == 0x070U) f->smmu_tlbsync++;
+        if (off >= 0x0800U && off < 0x0A00U) {
+            f->smmu_smr[(off - 0x0800U) / 4U] = val;
+            f->smmu_smr_writes++;
+        } else if (off >= 0x0C00U && off < 0x0E00U) {
+            f->smmu_s2cr[(off - 0x0C00U) / 4U] = val;
+            f->smmu_s2cr_writes++;
+        } else if (off >= 0x1000U && off < 0x1200U) {
+            f->smmu_cbar[(off - 0x1000U) / 4U] = val;
+            f->smmu_cb_writes++;
+        } else if (off >= 0x1800U && off < 0x1A00U) {
+            f->smmu_cba2r[(off - 0x1800U) / 4U] = val;
+            f->smmu_cb_writes++;
+        } else if (off == 0x070U) {
+            f->smmu_tlbsync++;
+        } else {
+            const uint32_t num_page = 1U << (((f->smmu_idr1 >> 28) & 7U) + 1U);
+            const uint32_t cb_base  = num_page * 0x1000U;
+            if (off >= cb_base && off < cb_base + 128U * 0x1000U && ((off - cb_base) & 0xFFFU) == 0U) {
+                f->smmu_cb_sctlr[(off - cb_base) / 0x1000U] = val;
+                f->smmu_cb_writes++;
+            }
+        }
     }
+}
+
+static void reset_smmu_sm8550(FakeCv *f)
+{
+    memset(f->smmu_smr, 0, sizeof(f->smmu_smr));
+    for (uint32_t i = 0; i < 128U; i++) f->smmu_s2cr[i] = 0x00020000U;
+    memset(f->smmu_cbar, 0, sizeof(f->smmu_cbar));
+    memset(f->smmu_cba2r, 0, sizeof(f->smmu_cba2r));
+    memset(f->smmu_cb_sctlr, 0, sizeof(f->smmu_cb_sctlr));
+    f->smmu_scr0 = 0x002F0406U; /* CLIENTPD=0 -> translation enabled */
+    f->smmu_idr0 = 0x4C017E69U; /* AArch64 S1, num_smr=105 */
+    f->smmu_idr1 = 0x60000046U; /* 4K pages, num_page=128, num_cb=70 */
+    f->smmu_idr2 = 0x00005111U; /* IAS=OAS=UBS=36-bit, VA64=1 */
+    f->smmu_smr_writes = f->smmu_s2cr_writes = f->smmu_cb_writes = f->smmu_tlbsync = 0U;
+    f->smmu_fail_smr_rb = 0U;
+    /* Populate pre-existing slots just like live board (0..8 + 103..104) */
+    f->smmu_smr[103] = 0x80001401U; f->smmu_s2cr[103] = 69U;
+    f->smmu_smr[104] = 0x80000060U; f->smmu_s2cr[104] = 69U;
+    f->smmu_cb_sctlr[69] = 0U;
+    f->smmu_cbar[69]     = 0x00010000U;
+    f->smmu_cba2r[69]    = 1U;
 }
 
 static int fake_lock(void *ctx) { ((FakeCv *)ctx)->lock_calls++; return 1; }
@@ -101,26 +153,47 @@ int main(void)
     assert(qcom_cam_vfe_wm_start(&ops, QCOM_CAM_REG_VFE_LITE0, 0U, 0x101ULL, 5104U, 2296U) < 0); /* unaligned */
     assert(qcom_cam_vfe_wm_start(&ops, QCOM_CAM_REG_VFE_LITE0, 0U, 0x0000020000000000ULL, 5104U, 2296U) < 0); /* >40-bit */
 
-    /* 3. APPS SMMU SID 0x800/0x20 bypass scenarios */
+    /* 3. APPS SMMU SM8550-exact bypass scenarios */
     uint32_t cb = 0U;
-    /* Global bypass */
-    f.smmu_scr0 = 0U;
-    assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == 0 && cb == QCOM_CAM_SMMU_GLOBAL_BYPASS);
-    /* Conflicting translating mapping -> fail closed (-4) */
+    /* Global bypass: ARM SMMUv2 SCR0.CLIENTPD (bit 0) = 1 */
+    reset_smmu_sm8550(&f);
     f.smmu_scr0 = 1U;
-    f.smmu_smr0 = 0x80000000U | (0x0020U << 16) | 0x0800U;
-    f.smmu_s2cr0 = 0U; /* type 0 translating */
-    f.smmu_cb_sctlr = 1U; /* MMU enabled */
+    assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == 0 && cb == QCOM_CAM_SMMU_GLOBAL_BYPASS);
+    assert(f.smmu_smr_writes == 0U && f.smmu_cb_writes == 0U);
+
+    /* Address width check: 36-bit IDR2 rejects >= 64 GiB */
+    reset_smmu_sm8550(&f);
+    assert(qcom_cam_smmu_ensure_bypass_range(&ops, 0x1000000000ULL, 0x1000U, &cb) == -3);
+
+    /* Conflicting translating mapping -> fail closed (-4) */
+    reset_smmu_sm8550(&f);
+    f.smmu_smr[0] = 0x80000000U | (0x0020U << 16) | 0x0800U;
+    f.smmu_s2cr[0] = 0U; /* type 0 translating */
+    f.smmu_cb_sctlr[0] = 1U; /* MMU enabled */
     assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == -4);
-    /* Already bypassed */
-    f.smmu_cb_sctlr = 0U;
+
+    /* Already bypassed (masked entry covering both 0x800 and 0x820) -> no writes */
+    f.smmu_cb_sctlr[0] = 0U;
     assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == 0 && cb == QCOM_CAM_SMMU_ALREADY_MAPPED);
-    /* Free SMR + free CB -> program identity bypass & TLBSYNC */
-    f.smmu_smr0 = 0U; f.smmu_s2cr0 = 0x00020000U;
-    assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == 0 && cb == 13U);
-    assert(f.smmu_smr_written == (0x80000000U | (0x0020U << 16) | 0x0800U));
-    assert(f.smmu_s2cr_written == 13U && f.smmu_tlbsync == 1U);
-    assert(f.lock_calls == 4 && f.unlock_calls == 4);
+    assert(f.smmu_smr_writes == 0U && f.smmu_cb_writes == 0U);
+
+    /* Live SM8550 state: CLIENTPD=0, cb 69 bank_ready -> skip CB rewrites, NO TLBSYNC,
+     * allocate top-down (slots 102 & 101, avoiding slot 9), unmasked 0x80000800 & 0x80000820. */
+    reset_smmu_sm8550(&f);
+    assert(qcom_cam_smmu_ensure_bypass_range(&ops, 0x8A3400000ULL, 0xB30000ULL, &cb) == 0 && cb == 69U);
+    assert(f.smmu_cb_writes == 0U);
+    assert(f.smmu_tlbsync == 0U);
+    assert(f.smmu_s2cr_writes == 2U && f.smmu_smr_writes == 2U);
+    assert(f.smmu_s2cr[102] == 69U && f.smmu_smr[102] == 0x80000800U);
+    assert(f.smmu_s2cr[101] == 69U && f.smmu_smr[101] == 0x80000820U);
+    assert(f.smmu_smr[9] == 0U);
+
+    /* SMR readback failure returns -9 and still unlocks */
+    reset_smmu_sm8550(&f);
+    f.smmu_fail_smr_rb = 1U;
+    assert(qcom_cam_smmu_ensure_bypass(&ops, &cb) == -9);
+
+    assert(f.lock_calls == 6 && f.unlock_calls == 6);
 
     printf("PASS cam_csid_vfe_host\n");
     return 0;

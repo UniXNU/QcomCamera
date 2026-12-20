@@ -184,6 +184,7 @@ int main(void)
 
     FakePlat plat;
     memset(&plat, 0, sizeof(plat));
+    plat.smmu_scr0 = 1U; /* ARM SMMUv2 SCR0.CLIENTPD=1 -> global bypass */
     const QcomCamOps ops = { &plat, fp_rd, fp_wr, NULL, NULL, NULL, NULL, NULL, NULL };
 
     QcomCamPipeline pipe;

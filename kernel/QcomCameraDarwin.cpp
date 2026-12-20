@@ -333,14 +333,14 @@ extern "C" int qcom_camera_probe(void)
     (void)allocSharedDma(gCam.sharedDma[0], kSharedDmaBytes);
     (void)allocSharedDma(gCam.sharedDma[1], kSharedDmaBytes);
 
-    /* Attach hardware CSID_LITE interrupts (SPI 605 Rear, SPI 376 Front) */
+    /* Attach hardware CSID_LITE interrupts (GIC INTID = SPI + 32, edge-rising per sm8550.dtsi). */
     if (&armcpu_spi_attach) {
         uint64_t flags = 0u;
-        if (armcpu_spi_attach(SM8550_CAM_SPI_CSID_LITE0, false, csidLite0Isr, nullptr,
+        if (armcpu_spi_attach(32u + SM8550_CAM_SPI_CSID_LITE0, true, csidLite0Isr, nullptr,
                               &gCam.irqIntid[0], &flags) == 0) {
             gCam.irqAttached[0] = true;
         }
-        if (armcpu_spi_attach(SM8550_CAM_SPI_CSID_LITE1, false, csidLite1Isr, nullptr,
+        if (armcpu_spi_attach(32u + SM8550_CAM_SPI_CSID_LITE1, true, csidLite1Isr, nullptr,
                               &gCam.irqIntid[1], &flags) == 0) {
             gCam.irqAttached[1] = true;
         }
