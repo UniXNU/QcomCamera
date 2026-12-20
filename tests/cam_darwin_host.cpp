@@ -222,7 +222,12 @@ IOLock *IOLockAlloc(void) { gLockAllocs++; return new IOLock{0}; }
 void IOLockFree(IOLock *lk) { gLockFrees++; delete lk; }
 void IOLockLock(IOLock *lk) { lk->depth++; }
 void IOLockUnlock(IOLock *lk) { assert(lk->depth > 0); lk->depth--; }
+static int gWaitCalls = 0;
 void thread_wakeup(event_t) { gWakeups++; }
+wait_result_t assert_wait_timeout(event_t, wait_interrupt_t, uint32_t, uint32_t) { gWaitCalls++; return 0; }
+kern_return_t thread_wakeup_thread(event_t, thread_t) { return 0; }
+wait_result_t thread_block(thread_continue_t) { return 0; }
+thread_t current_thread(void) { return reinterpret_cast<thread_t>(1); }
 
 extern "C" bool sm8550_apps_smmu_lock(void) { gSmmuLockCnt++; return true; }
 extern "C" void sm8550_apps_smmu_unlock(void) { gSmmuUnlockCnt++; }
@@ -276,6 +281,16 @@ int main()
     /* Copy NV12 succeeds (all-zero buffer -> black level -> Y=16, U=128, V=128) */
     assert(qcom_camera_copy_nv12(0u, nv12, 64u, 48u) == 0);
     assert(nv12[0] == 16u && nv12[64u * 48u] == 128u && nv12[64u * 48u + 1u] == 128u);
+
+    /* Direct YUY2 copy & grab_yuy2 sequence tracking */
+    uint8_t yuy2[64u * 48u * 2u]{};
+    uint32_t lastSeq = 0u;
+    assert(qcom_camera_copy_yuy2(0u, yuy2, 64u, 48u) == 0);
+    assert(yuy2[0] == 16u && yuy2[1] == 128u && yuy2[2] == 16u && yuy2[3] == 128u);
+    assert(qcom_camera_grab_yuy2(0u, yuy2, 64u, 48u, &lastSeq, 50u) == 1);
+    assert(lastSeq == 1u && gWaitCalls == 0);
+    assert(qcom_camera_grab_yuy2(0u, yuy2, 64u, 48u, &lastSeq, 50u) == 0);
+    assert(lastSeq == 1u && gWaitCalls == 1);
 
     /* Exposure / gain / stop / switch to front */
     assert(qcom_camera_set_exposure(0u, 1024u) == 0);

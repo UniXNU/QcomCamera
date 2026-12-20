@@ -100,6 +100,38 @@ int main(void)
     assert(qcom_cam_debayer_raw10_to_nv12(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, nv12, dw, dh) == 0);
     assert(nv12[0] == 16U && nv12[dw * dh] == 128U && nv12[dw * dh + 1U] == 128U);
 
+    /* 8. Direct RAW10 -> YUY2 4:2:2 validation */
+    assert(qcom_cam_yuy2_bytes(1280U, 720U) == 1843200U);
+    assert(qcom_cam_yuy2_bytes(0U, 720U) == 0U);
+    assert(qcom_cam_yuy2_bytes(1279U, 720U) == 0U);
+    uint8_t *yuy2 = (uint8_t *)malloc(qcom_cam_yuy2_bytes(dw, dh));
+    assert(yuy2 != NULL);
+    assert(qcom_cam_debayer_raw10_to_yuy2(NULL, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) < 0);
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs - 1U, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == -2);
+
+    /* Black frame -> [Y0=16, U=128, Y1=16, V=128] */
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
+    assert(yuy2[0] == 16U && yuy2[1] == 128U && yuy2[2] == 16U && yuy2[3] == 128U);
+
+    /* Neutral gray frame across all Bayer orders -> U/V near 128 */
+    for (size_t f = 0; f < 4U; f++) {
+        fill_solid_bayer(raw, rw, rh, rs, fmts[f], 512U, 512U, 512U);
+        assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, fmts[f], yuy2, dw, dh) == 0);
+        assert(yuy2[0] > 80U && yuy2[0] < 180U);
+        assert(yuy2[2] == yuy2[0]);
+        assert(yuy2[1] >= 126U && yuy2[1] <= 130U);
+        assert(yuy2[3] >= 126U && yuy2[3] <= 130U);
+    }
+
+    /* Red-dominant (GRBG) -> V > U; Blue-dominant (BGGR) -> U > V */
+    fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, 900U, 200U, 100U);
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
+    assert(yuy2[3] > yuy2[1]);
+    fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, 100U, 200U, 900U);
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
+    assert(yuy2[1] > yuy2[3]);
+
+    free(yuy2);
     free(raw);
     free(nv12);
     printf("PASS cam_isp_host\n");

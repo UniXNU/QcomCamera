@@ -435,6 +435,46 @@ extern "C" int qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t d
     return rc;
 }
 
+extern "C" int qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !yuy2_dst) return -1;
+    IOLockLock(gCam.lock);
+    const QcomCamStreamState &s = gCam.pipe.streams[idx];
+    if (s.hw_frames == 0u || !s.dma_va[s.ready_buf & 1u]) {
+        IOLockUnlock(gCam.lock);
+        return -2;
+    }
+    dcacheCleanInv(s.dma_va[s.ready_buf & 1u], s.dma_bytes);
+    const int rc = qcom_cam_pipeline_copy_yuy2(&gCam.pipe, idx, yuy2_dst, dst_w, dst_h);
+    IOLockUnlock(gCam.lock);
+    return rc;
+}
+
+extern "C" int qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
+                                     uint32_t *last_seq, uint32_t timeout_ms)
+{
+    if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS || !yuy2_dst) return -1;
+    const uint32_t prev = last_seq ? *last_seq : 0u;
+    uint32_t cur = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
+
+    if (last_seq && cur == prev && timeout_ms > 0u) {
+        event_t ev = reinterpret_cast<event_t>(const_cast<uint32_t *>(&gCam.frameSeq[idx]));
+        (void)assert_wait_timeout(ev, THREAD_UNINT, timeout_ms, 1000000u);
+        cur = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
+        if (cur != prev) {
+            (void)thread_wakeup_thread(ev, current_thread());
+        }
+        (void)thread_block(THREAD_CONTINUE_NULL);
+        cur = __atomic_load_n(&gCam.frameSeq[idx], __ATOMIC_ACQUIRE);
+    }
+
+    const int rc = qcom_camera_copy_yuy2(idx, yuy2_dst, dst_w, dst_h);
+    if (rc != 0) return rc;
+    const bool fresh = (cur != prev);
+    if (last_seq) *last_seq = cur;
+    return fresh ? 1 : 0;
+}
+
 extern "C" int qcom_camera_set_exposure(uint32_t idx, uint32_t lines)
 {
     if (!gCam.initialized || idx >= QCOM_CAM_ACTIVE_STREAMS) return -1;

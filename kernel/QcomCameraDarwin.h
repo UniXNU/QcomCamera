@@ -53,6 +53,12 @@ int  qcom_camera_start(uint32_t idx);
 void qcom_camera_stop(uint32_t idx);
 void qcom_camera_idle(void);
 int  qcom_camera_copy_nv12(uint32_t idx, uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
+int  qcom_camera_copy_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
+/* Wait up to timeout_ms for a new frame (frameSeq != *last_seq), then debayer directly to YUY2.
+ * Returns 1 if a fresh frame was copied, 0 if an existing ready frame was copied after timeout,
+ * or negative if no hardware frame is available or on error. */
+int  qcom_camera_grab_yuy2(uint32_t idx, uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h,
+                           uint32_t *last_seq, uint32_t timeout_ms);
 int  qcom_camera_set_exposure(uint32_t idx, uint32_t lines);
 int  qcom_camera_set_gain(uint32_t idx, uint16_t gain_reg);
 void qcom_camera_get_info(QcomCameraInfo *out);

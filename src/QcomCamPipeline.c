@@ -216,3 +216,16 @@ int qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,
     return qcom_cam_debayer_raw10_to_nv12(raw, d->raw_width, d->raw_height, d->raw_stride,
                                           d->bayer_fmt, nv12_dst, dst_w, dst_h);
 }
+
+int qcom_cam_pipeline_copy_yuy2(const QcomCamPipeline *p, uint32_t idx,
+                                uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h)
+{
+    if (!p || idx >= QCOM_CAM_ACTIVE_STREAMS || !yuy2_dst) return -1;
+    const QcomCamStreamState *s = &p->streams[idx];
+    const QcomCamSensorDesc *d  = qcom_cam_sensor_desc(s->sensor_id);
+    if (!d || s->hw_frames == 0U) return -2;
+    const uint8_t *raw = s->dma_va[s->ready_buf & 1U];
+    if (!raw || s->dma_bytes < d->raw_bytes) return -3;
+    return qcom_cam_debayer_raw10_to_yuy2(raw, d->raw_width, d->raw_height, d->raw_stride,
+                                          d->bayer_fmt, yuy2_dst, dst_w, dst_h);
+}

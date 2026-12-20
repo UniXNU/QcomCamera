@@ -90,6 +90,10 @@ int  qcom_cam_pipeline_isr(QcomCamPipeline *p, uint32_t idx, int *out_frame_read
 int  qcom_cam_pipeline_copy_nv12(const QcomCamPipeline *p, uint32_t idx,
                                  uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 
+/* Debayer the last completed RAW10 frame directly into caller-provided YUY2 buffer */
+int  qcom_cam_pipeline_copy_yuy2(const QcomCamPipeline *p, uint32_t idx,
+                                 uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h);
+
 #ifdef __cplusplus
 }
 #endif

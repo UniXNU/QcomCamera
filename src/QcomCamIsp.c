@@ -35,6 +35,12 @@ size_t qcom_cam_nv12_bytes(uint32_t width, uint32_t height)
     return (size_t)width * (size_t)height + ((size_t)width * (size_t)height) / 2U;
 }
 
+size_t qcom_cam_yuy2_bytes(uint32_t width, uint32_t height)
+{
+    if (width == 0U || height == 0U || (width & 1U)) return 0U;
+    return (size_t)width * (size_t)height * 2U;
+}
+
 uint8_t qcom_cam_raw10_px8(const uint8_t *row, uint32_t x)
 {
     return row[(x >> 2) * 5U + (x & 3U)];
@@ -85,21 +91,13 @@ static inline void split_bayer(QcomCamBayerFmt fmt, int32_t p00, int32_t p01,
     }
 }
 
-int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
-                                   uint32_t raw_stride, QcomCamBayerFmt fmt,
-                                   uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h)
+static void compute_ae_awb_gains(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                 uint32_t raw_stride, QcomCamBayerFmt fmt, int32_t blk,
+                                 uint32_t *out_gain_r, uint32_t *out_gain_g, uint32_t *out_gain_b)
 {
-    if (!raw || !nv12_dst || raw_w < 4U || raw_h < 4U ||
-        dst_w < 2U || dst_h < 2U || (dst_w & 1U) || (dst_h & 1U)) {
-        return -1;
-    }
-    const uint32_t min_stride = ((raw_w + 3U) / 4U) * 5U;
-    if (raw_stride < min_stride) return -2;
-
     /* 30x16 grid sample for auto-exposure gain & gray-world AWB */
     uint64_t sum_r = 1ULL, sum_g = 1ULL, sum_b = 1ULL;
     uint32_t samples = 0U;
-    const int32_t blk = 16; /* 64 in 10-bit == 16 in top-8-bit */
     for (uint32_t gy = 1U; gy < 17U; gy++) {
         uint32_t sy = ((gy * raw_h) / 18U) & ~1U;
         if (sy + 1U >= raw_h) sy = (raw_h - 2U) & ~1U;
@@ -135,6 +133,47 @@ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t 
     if (gain_r > gain_g * 3U) gain_r = gain_g * 3U;
     if (gain_b < gain_g / 2U) gain_b = gain_g / 2U;
     if (gain_b > gain_g * 3U) gain_b = gain_g * 3U;
+    *out_gain_r = gain_r;
+    *out_gain_g = gain_g;
+    *out_gain_b = gain_b;
+}
+
+static inline void debayer_px_rgb(const uint8_t *r0, const uint8_t *r1, uint32_t sx,
+                                  QcomCamBayerFmt fmt, int32_t blk,
+                                  uint32_t gain_r, uint32_t gain_g, uint32_t gain_b,
+                                  uint8_t *out_r, uint8_t *out_g, uint8_t *out_b)
+{
+    int32_t p00 = (int32_t)qcom_cam_raw10_px8(r0, sx)      - blk;
+    int32_t p01 = (int32_t)qcom_cam_raw10_px8(r0, sx + 1U) - blk;
+    int32_t p10 = (int32_t)qcom_cam_raw10_px8(r1, sx)      - blk;
+    int32_t p11 = (int32_t)qcom_cam_raw10_px8(r1, sx + 1U) - blk;
+    if (p00 < 0) p00 = 0;
+    if (p01 < 0) p01 = 0;
+    if (p10 < 0) p10 = 0;
+    if (p11 < 0) p11 = 0;
+
+    int32_t r_lin, g_lin, b_lin;
+    split_bayer(fmt, p00, p01, p10, p11, &r_lin, &g_lin, &b_lin);
+
+    *out_r = kGammaLut[clamp_u8((int32_t)(((uint32_t)r_lin * gain_r) >> 8))];
+    *out_g = kGammaLut[clamp_u8((int32_t)(((uint32_t)g_lin * gain_g) >> 8))];
+    *out_b = kGammaLut[clamp_u8((int32_t)(((uint32_t)b_lin * gain_b) >> 8))];
+}
+
+int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                   uint32_t raw_stride, QcomCamBayerFmt fmt,
+                                   uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h)
+{
+    if (!raw || !nv12_dst || raw_w < 4U || raw_h < 4U ||
+        dst_w < 2U || dst_h < 2U || (dst_w & 1U) || (dst_h & 1U)) {
+        return -1;
+    }
+    const uint32_t min_stride = ((raw_w + 3U) / 4U) * 5U;
+    if (raw_stride < min_stride) return -2;
+
+    const int32_t blk = 16; /* 64 in 10-bit == 16 in top-8-bit */
+    uint32_t gain_r = 256U, gain_g = 256U, gain_b = 256U;
+    compute_ae_awb_gains(raw, raw_w, raw_h, raw_stride, fmt, blk, &gain_r, &gain_g, &gain_b);
 
     uint8_t *y_plane  = nv12_dst;
     uint8_t *uv_plane = nv12_dst + (size_t)dst_w * dst_h;
@@ -153,27 +192,65 @@ int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t 
         for (uint32_t dx = 0; dx < dst_w; dx++, fx += step_x) {
             uint32_t sx = (fx >> 16) & ~1U;
             if (sx + 1U >= raw_w) sx = (raw_w - 2U) & ~1U;
-            int32_t p00 = (int32_t)qcom_cam_raw10_px8(r0, sx)      - blk;
-            int32_t p01 = (int32_t)qcom_cam_raw10_px8(r0, sx + 1U) - blk;
-            int32_t p10 = (int32_t)qcom_cam_raw10_px8(r1, sx)      - blk;
-            int32_t p11 = (int32_t)qcom_cam_raw10_px8(r1, sx + 1U) - blk;
-            if (p00 < 0) p00 = 0;
-            if (p01 < 0) p01 = 0;
-            if (p10 < 0) p10 = 0;
-            if (p11 < 0) p11 = 0;
-
-            int32_t r_lin, g_lin, b_lin;
-            split_bayer(fmt, p00, p01, p10, p11, &r_lin, &g_lin, &b_lin);
-
-            const uint8_t r8 = kGammaLut[clamp_u8((int32_t)(((uint32_t)r_lin * gain_r) >> 8))];
-            const uint8_t g8 = kGammaLut[clamp_u8((int32_t)(((uint32_t)g_lin * gain_g) >> 8))];
-            const uint8_t b8 = kGammaLut[clamp_u8((int32_t)(((uint32_t)b_lin * gain_b) >> 8))];
+            uint8_t r8, g8, b8;
+            debayer_px_rgb(r0, r1, sx, fmt, blk, gain_r, gain_g, gain_b, &r8, &g8, &b8);
 
             y_row[dx] = clamp_u8(((66 * r8 + 129 * g8 + 25 * b8 + 128) >> 8) + 16);
             if (uv_row && ((dx & 1U) == 0U)) {
                 uv_row[dx]      = clamp_u8(((-38 * r8 - 74 * g8 + 112 * b8 + 128) >> 8) + 128);
                 uv_row[dx + 1U] = clamp_u8(((112 * r8 - 94 * g8 - 18 * b8 + 128) >> 8) + 128);
             }
+        }
+    }
+    return 0;
+}
+
+int qcom_cam_debayer_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
+                                   uint32_t raw_stride, QcomCamBayerFmt fmt,
+                                   uint8_t *yuy2_dst, uint32_t dst_w, uint32_t dst_h)
+{
+    if (!raw || !yuy2_dst || raw_w < 4U || raw_h < 4U ||
+        dst_w < 2U || dst_h < 1U || (dst_w & 1U)) {
+        return -1;
+    }
+    const uint32_t min_stride = ((raw_w + 3U) / 4U) * 5U;
+    if (raw_stride < min_stride) return -2;
+
+    const int32_t blk = 16; /* 64 in 10-bit == 16 in top-8-bit */
+    uint32_t gain_r = 256U, gain_g = 256U, gain_b = 256U;
+    compute_ae_awb_gains(raw, raw_w, raw_h, raw_stride, fmt, blk, &gain_r, &gain_g, &gain_b);
+
+    const uint32_t step_x = ((raw_w - 2U) << 16) / dst_w;
+    const uint32_t step_y = ((raw_h - 2U) << 16) / dst_h;
+
+    for (uint32_t dy = 0; dy < dst_h; dy++) {
+        uint32_t sy = ((dy * step_y) >> 16) & ~1U;
+        if (sy + 1U >= raw_h) sy = (raw_h - 2U) & ~1U;
+        const uint8_t *r0 = raw + (size_t)sy * raw_stride;
+        const uint8_t *r1 = r0 + raw_stride;
+        uint8_t *dst_row = yuy2_dst + (size_t)dy * dst_w * 2U;
+
+        uint32_t fx = 0U;
+        for (uint32_t dx = 0; dx < dst_w; dx += 2U) {
+            uint32_t sx0 = (fx >> 16) & ~1U;
+            fx += step_x;
+            uint32_t sx1 = (fx >> 16) & ~1U;
+            fx += step_x;
+            if (sx0 + 1U >= raw_w) sx0 = (raw_w - 2U) & ~1U;
+            if (sx1 + 1U >= raw_w) sx1 = (raw_w - 2U) & ~1U;
+
+            uint8_t r0p, g0p, b0p, r1p, g1p, b1p;
+            debayer_px_rgb(r0, r1, sx0, fmt, blk, gain_r, gain_g, gain_b, &r0p, &g0p, &b0p);
+            debayer_px_rgb(r0, r1, sx1, fmt, blk, gain_r, gain_g, gain_b, &r1p, &g1p, &b1p);
+
+            const int32_t rm = ((int32_t)r0p + (int32_t)r1p) >> 1;
+            const int32_t gm = ((int32_t)g0p + (int32_t)g1p) >> 1;
+            const int32_t bm = ((int32_t)b0p + (int32_t)b1p) >> 1;
+
+            dst_row[dx * 2U + 0U] = clamp_u8(((66 * r0p + 129 * g0p + 25 * b0p + 128) >> 8) + 16);
+            dst_row[dx * 2U + 1U] = clamp_u8(((-38 * rm - 74 * gm + 112 * bm + 128) >> 8) + 128);
+            dst_row[dx * 2U + 2U] = clamp_u8(((66 * r1p + 129 * g1p + 25 * b1p + 128) >> 8) + 16);
+            dst_row[dx * 2U + 3U] = clamp_u8(((112 * rm - 94 * gm - 18 * bm + 128) >> 8) + 128);
         }
     }
     return 0;
