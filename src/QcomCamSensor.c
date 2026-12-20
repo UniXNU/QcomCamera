@@ -28,7 +28,7 @@ static const QcomCamSensorDesc kShengSensors[QCOM_CAM_SENSOR_COUNT] = {
         .lane_assign       = 0x3210U,
         .reset_gpio        = SHENG_CAM_GPIO_RST_REAR,
         .mclk_hz           = 24000000U,
-        .link_freq_hz      = 850000000ULL,
+        .link_freq_hz      = 857600000ULL,
         .raw_width         = S5KJN1_RAW_WIDTH,
         .raw_height        = S5KJN1_RAW_HEIGHT,
         .raw_stride        = S5KJN1_RAW_STRIDE,
@@ -59,7 +59,7 @@ static const QcomCamSensorDesc kShengSensors[QCOM_CAM_SENSOR_COUNT] = {
         .lane_assign       = 0x3210U,
         .reset_gpio        = SHENG_CAM_GPIO_RST_FRONT,
         .mclk_hz           = 24000000U,
-        .link_freq_hz      = 850000000ULL,
+        .link_freq_hz      = 842400000ULL,
         .raw_width         = OV32D40_RAW_WIDTH,
         .raw_height        = OV32D40_RAW_HEIGHT,
         .raw_stride        = OV32D40_RAW_STRIDE,
@@ -90,7 +90,7 @@ static const QcomCamSensorDesc kShengSensors[QCOM_CAM_SENSOR_COUNT] = {
         .lane_assign       = 0x0000U,
         .reset_gpio        = SHENG_CAM_GPIO_RST_DEPTH,
         .mclk_hz           = 24000000U,
-        .link_freq_hz      = 330000000ULL,
+        .link_freq_hz      = 332800000ULL,
         .raw_width         = OV02B1B_RAW_WIDTH,
         .raw_height        = OV02B1B_RAW_HEIGHT,
         .raw_stride        = OV02B1B_RAW_STRIDE,
@@ -263,8 +263,8 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
                         (uint32_t)(sizeof(kS5kjn1Mode4080x2296Regs) / sizeof(kS5kjn1Mode4080x2296Regs[0])), out_ok);
         if (first_err == 0U) first_err = e2;
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 0x0600U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 0x00C0U);
+        (void)qcom_cam_sensor_set_exposure(ops, id, 1024U);
+        (void)qcom_cam_sensor_set_gain(ops, id, 1024U);
         const uint32_t es = qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7,
                                                    0x0100U, 0x0001U, 1U);
         if (first_err == 0U) first_err = es;
@@ -279,8 +279,8 @@ uint32_t qcom_cam_sensor_start_stream(const QcomCamOps *ops, QcomCamSensorId id,
                         (uint32_t)(sizeof(kOv32d40Mode3264x1836Regs) / sizeof(kOv32d40Mode3264x1836Regs[0])), out_ok);
         if (first_err == 0U) first_err = e2;
 
-        (void)qcom_cam_sensor_set_exposure(ops, id, 0x004000U);
-        (void)qcom_cam_sensor_set_gain(ops, id, 0x0800U);
+        (void)qcom_cam_sensor_set_exposure(ops, id, 1024U);
+        (void)qcom_cam_sensor_set_gain(ops, id, 7936U);
         (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3716U, 0x0000U, 1U);
         (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3717U, 0x0000U, 1U);
         (void)qcom_cam_cci_write_reg(ops, d->cci_region, d->cci_master, d->i2c_addr7, 0x3729U, 0x007CU, 1U);

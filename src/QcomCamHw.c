@@ -473,21 +473,23 @@ int qcom_cam_hw_power_up(const QcomCamOps *ops, const uint8_t *cmd_db, uint32_t 
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSI4PHYTIMER_CBCR);
     st->csiphy4_cbcr  = qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_CSIPHY4_CBCR);
 
-    /* Step 4: TLMM pinmux (hold resets LOW, mux MCLK2/4 & CCI0_1/CCI1_1, wait 5ms, release resets). */
+    /* Step 4: TLMM pinmux (hold resets LOW, wait 5 ms after rails, mux MCLK2/4 & CCI0_1/CCI1_1,
+     * wait 10 ms after MCLK enable, release resets HIGH, wait 20 ms before sensor chip-ID read). */
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_RST_REAR,  0U, 2U, 0U, 1, 0, 0);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_RST_FRONT, 0U, 2U, 0U, 1, 0, 0);
+    mwait(ops, 5U);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_MCLK2,     1U, 4U, 0U, 0, 0, 0);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_MCLK4,     1U, 4U, 0U, 0, 0, 0);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_CCI0_1_SDA, 1U, 2U, 3U, 0, 0, 1);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_CCI0_1_SCL, 1U, 2U, 3U, 0, 0, 1);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_CCI1_1_SDA, 1U, 2U, 3U, 0, 0, 1);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_CCI1_1_SCL, 1U, 2U, 3U, 0, 0, 1);
-    mwait(ops, 5U);
+    mwait(ops, 10U);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_RST_REAR,  0U, 2U, 0U, 1, 1, 0);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_RST_FRONT, 0U, 2U, 0U, 1, 1, 0);
     st->gpio208_ctl = rd32(ops, QCOM_CAM_REG_TLMM, SHENG_CAM_GPIO_CCI1_1_SDA * 0x1000U);
     st->gpio209_ctl = rd32(ops, QCOM_CAM_REG_TLMM, SHENG_CAM_GPIO_CCI1_1_SCL * 0x1000U);
-    mwait(ops, 12U); /* S5KJN1 >= 5 ms, OV32D40 >= 8 ms */
+    mwait(ops, 20U);
     return 0;
 }
 
@@ -510,7 +512,8 @@ void qcom_cam_hw_wake_sensors(const QcomCamOps *ops)
     if (!ops) return;
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK2_CBCR);
     (void)qcom_cam_enable_cbcr(ops, QCOM_CAM_REG_CAMCC, CAMCC_MCLK4_CBCR);
+    mwait(ops, 10U);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_RST_REAR,  0U, 2U, 0U, 1, 1, 0);
     qcom_cam_tlmm_cfg(ops, SHENG_CAM_GPIO_RST_FRONT, 0U, 2U, 0U, 1, 1, 0);
-    mwait(ops, 10U);
+    mwait(ops, 20U);
 }
