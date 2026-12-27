@@ -62,7 +62,7 @@ int main(void)
     assert(qcom_cam_debayer_raw10_to_nv12(dummy_raw, 16, 16, 20, QCOM_CAM_BAYER_GRBG, dummy_dst, 7, 8) == -1);
     assert(qcom_cam_debayer_raw10_to_nv12(dummy_raw, 16, 16, 16, QCOM_CAM_BAYER_GRBG, dummy_dst, 8, 8) == -2);
 
-    /* 5. Neutral gray frame -> UV centered at ~128, Y within limited BT.601 range */
+    /* 5. Neutral gray frame -> UV centered at ~128, Y within limited BT.709 range */
     const uint32_t rw = 64U, rh = 48U, rs = 80U, dw = 32U, dh = 24U;
     const size_t raw_sz = (size_t)rs * rh;
     const size_t nv12_sz = qcom_cam_nv12_bytes(dw, dh);
@@ -113,6 +113,18 @@ int main(void)
     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
     assert(yuy2[0] == 16U && yuy2[1] == 128U && yuy2[2] == 16U && yuy2[3] == 128U);
 
+    /* Dim neutral gray (24 after black level) is exposed to a usable midtone with neutral chroma. */
+    fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, 88U, 88U, 88U);
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
+    assert(yuy2[0] >= 125U && yuy2[0] <= 170U && yuy2[2] == yuy2[0]);
+    assert(yuy2[1] >= 126U && yuy2[1] <= 130U && yuy2[3] >= 126U && yuy2[3] <= 130U);
+
+    /* Green-biased sensor response is neutralised by full gray-world AWB (no residual green cast). */
+    fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, 400U, 600U, 350U);
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
+    assert(yuy2[1] >= 126U && yuy2[1] <= 130U);
+    assert(yuy2[3] >= 126U && yuy2[3] <= 130U);
+
     /* Neutral gray frame across all Bayer orders -> U/V near 128 */
     for (size_t f = 0; f < 4U; f++) {
         fill_solid_bayer(raw, rw, rh, rs, fmts[f], 512U, 512U, 512U);
@@ -127,9 +139,32 @@ int main(void)
     fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, 900U, 200U, 100U);
     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
     assert(yuy2[3] > yuy2[1]);
+    assert(yuy2[3] >= yuy2[1] + 70U);   /* chroma saturation boost */
     fill_solid_bayer(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, 100U, 200U, 900U);
     assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_BGGR, yuy2, dw, dh) == 0);
     assert(yuy2[1] > yuy2[3]);
+    assert(yuy2[1] >= yuy2[3] + 70U);
+
+    /* Gain-adaptive denoise: a dim alternating-noise flat frame comes out vertically/horizontally smooth. */
+    for (uint32_t y = 0U; y < rh; y++) {
+        uint8_t *row = raw + (size_t)y * rs;
+        for (uint32_t x = 0U; x < rw; x += 4U) {
+            uint16_t p[4];
+            for (uint32_t i = 0U; i < 4U; i++) {
+                const uint32_t xx = x + i;
+                p[i] = (uint16_t)(200U + ((((xx >> 1) + (y >> 1)) & 1U) ? 20U : 0U));
+            }
+            qcom_cam_raw10_pack4(row + (x >> 2) * 5U, p[0], p[1], p[2], p[3]);
+        }
+    }
+    assert(qcom_cam_debayer_raw10_to_yuy2(raw, rw, rh, rs, QCOM_CAM_BAYER_GRBG, yuy2, dw, dh) == 0);
+    int32_t max_delta = 0;
+    for (uint32_t dx = 1U; dx < dw; dx++) {
+        int32_t d = (int32_t)yuy2[(dx - 1U) * 2U] - (int32_t)yuy2[dx * 2U];
+        if (d < 0) d = -d;
+        if (d > max_delta) max_delta = d;
+    }
+    assert(max_delta <= 5);
 
     free(yuy2);
     free(raw);
