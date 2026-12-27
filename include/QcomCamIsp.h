@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * QcomCamIsp.h - Freestanding MIPI CSI-2 packed RAW10 -> NV12 Bayer debayer
- * with black-level subtraction, gray-world AWB, auto-exposure gain, and 2.2 sRGB gamma.
+ * QcomCamIsp.h - Freestanding MIPI CSI-2 packed RAW10 -> NV12/YUY2 Bayer debayer
+ * with 10-bit precision, black-level subtraction, center-weighted auto-exposure,
+ * full gray-world AWB, sRGB gamma with contrast, chroma saturation boost and
+ * gain-adaptive denoising.
  */
 #ifndef QCOM_CAM_ISP_H
 #define QCOM_CAM_ISP_H
@@ -25,13 +27,13 @@ uint16_t qcom_cam_raw10_px10(const uint8_t *row, uint32_t x);
 /* Pack 4 10-bit pixels into 5 MIPI RAW10 bytes (inverse helper for verification/tests) */
 void qcom_cam_raw10_pack4(uint8_t out[5], uint16_t p0, uint16_t p1, uint16_t p2, uint16_t p3);
 
-/* Debayer packed RAW10 frame into BT.601 limited-range NV12.
+/* Debayer packed RAW10 frame into BT.709 limited-range NV12.
  * Returns 0 on success, negative on invalid arguments or insufficient stride. */
 int qcom_cam_debayer_raw10_to_nv12(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
                                    uint32_t raw_stride, QcomCamBayerFmt fmt,
                                    uint8_t *nv12_dst, uint32_t dst_w, uint32_t dst_h);
 
-/* Debayer packed RAW10 frame directly into BT.601 limited-range YUY2 (YUYV 4:2:2).
+/* Debayer packed RAW10 frame directly into BT.709 limited-range YUY2 (YUYV 4:2:2).
  * Returns 0 on success, negative on invalid arguments or insufficient stride. */
 int qcom_cam_debayer_raw10_to_yuy2(const uint8_t *raw, uint32_t raw_w, uint32_t raw_h,
                                    uint32_t raw_stride, QcomCamBayerFmt fmt,
